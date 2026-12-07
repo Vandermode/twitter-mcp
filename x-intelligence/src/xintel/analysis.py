@@ -10,6 +10,7 @@ from .model import Problem, identifier, limit, username
 from .monitor import check_rate, note_failure
 from .option_market import capture, pack, select_books, stamp, unpack
 from .signal_codex import classify
+from .strategy_market import strategy_books
 
 
 async def capture_pending(store, mode="live", post_id=None):
@@ -58,6 +59,11 @@ async def run_job(store, provider, row):
                                 raise
                 result = await classify(store.directory, post, context or None, photos)
                 snapshot = await select_books(unpack(row["snapshot"]), result)
+                books = await strategy_books(result.get("strategies", []), row["mode"])
+                if books:
+                    if snapshot is None:
+                        snapshot = {"quotes": []}
+                    snapshot["strategy_books"] = books
                 with store.db:
                     store.db.execute("""UPDATE analyses SET posted=?,result=?,snapshot=?,completed=?,error=NULL
                         WHERE post_id=? AND mode=?""",(post.created_at,json.dumps(result,ensure_ascii=False),
@@ -119,6 +125,8 @@ async def show(store, provider, post_id, mode, all_books=False):
     if row["snapshot"]:
         market = unpack(row["snapshot"])
         market["quote_count"] = len(market["quotes"])
+        if "strategy_books" in market:
+            market["strategy_quote_count"] = sum(item["status"] == "quoted" for item in market["strategy_books"])
         if not all_books:
             market["quotes"] = market["quotes"][:12]
         data["market"] = market

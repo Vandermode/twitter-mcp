@@ -81,3 +81,21 @@ def test_forward_watch_with_inaccessible_old_pages(tmp_path):
     assert run["new_events"] == 2 and not run["coverage_gap"]
     feed.search.assert_awaited_once_with("from:alice since_id:10",20)
     store.close()
+
+
+def test_non_option_replay_preserves_strategy_and_drops_unrelated_chain(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    item = post(12)
+    feed = Timeline({})
+    feed.analysis_source = AsyncMock(return_value=(item, [], None))
+    feed.get_post = AsyncMock(return_value=item)
+    monkeypatch.setattr(analysis, "capture", AsyncMock(return_value={"quotes":[{"instId":"unrelated"}]}))
+    strategy = {"name_zh":"合成汇率", "stage":"reported_outcome", "horizon":"historical",
+                "legs":[{"market":"spot", "base":"AAA", "quote":"BBB", "venue":None}]}
+    result = {"kind":"reported_outcome", "option_signal":False, "legs":[], "strategies":[strategy]}
+    monkeypatch.setattr(analysis, "classify", AsyncMock(return_value=result))
+    saved = asyncio.run(analysis.replay(store, feed, item.username, item.post_id))
+    assert saved["analysis"]["strategies"] == [strategy]
+    assert saved["market"] == {"quotes":[], "quote_count":0, "strategy_quote_count":0,
+                               "strategy_books":[{"strategy_index":0, "leg_index":0, "status":"no_historical_book"}]}
+    store.close()

@@ -71,7 +71,11 @@ xintel --json analysis show POST_ID --mode replay
 
 轮询首次成功时建立基线。从下一个新事件开始，检测批次先向 OKX 公开期权链采集买一、卖一、两侧数量及交易所时间戳，再由独立的后台任务分析正文。没有期权或 IV 信息的结果会丢弃预采集盘口。范围信号保留匹配合约；缺少行权价、期限等字段时可能保留整条链，使用 `analysis show POST_ID --all-books` 查看完整记录。数量单位为张；币本位和美元本位报价在各自的 `price_unit` 下读取。对于至多 20 个匹配合约，还保存分析完成后请求的五档深度。OKX 是行情参考源，未覆盖的期权腿记在 `unmatched_legs`。公开行情获取失败时保留错误标记。此流程不向交易所发单。
 
-`live` 表示轮询发现的帖子；`replay` 用同一分析流程处理指定旧帖，盘口时间为执行回放时。若同一回放已成功，重复调用返回已保存结果；添加 `--refresh` 可替换该回放。分析中断会保留第一份行情和待处理任务，实时任务会退避重试。用 `analysis list` 查看任务错误和重试次数。`watch remove HANDLE` 会停止该作者的新任务，`cache purge --username HANDLE` 可以删除其本地分析。
+`analysis.strategies` 按每个独立策略记录获利或对冲机制、交易腿、方向、时态、作者披露的数值和限制。可识别稳定币折溢价、合成交叉汇率、跨场价差、资金费、期现基差、展期、相对价值和期权组合；遇到其他方法会保留具体策略名称。每项区分方法介绍、观察、条件计划、放弃、持仓、调整、平仓及收益回顾。短回复可以结合父帖澄清指代，示例规模与自述成交分别标注。
+
+实时策略在分析后按已披露的场所和交易腿取盘口，目前覆盖 Binance 和 OKX 的现货及 USDT/USDC 报价的线性永续。`market.strategy_books` 按策略和腿的索引报告买一卖一、数量单位、请求与接收时间；`strategy_quote_count` 是取得报价的非期权腿数，`quote_count` 是匹配的 OKX 期权报价数。行情不可得、交易场所或产品不明、仅介绍方法或回顾历史时会标注原因。合成比价本身不会增加一条虚构的成交腿。旧版记录可继续读取。
+
+`live` 表示轮询发现的帖子；`replay` 用同一模型流程处理指定旧帖。回放的 OKX 期权盘口采于运行时，其他策略腿不回填当年的盘口。若同一回放已成功，重复调用返回已保存结果；添加 `--refresh` 可替换该回放。分析中断会保留第一份行情和待处理任务，实时任务会退避重试。用 `analysis list` 查看任务错误和重试次数。`watch remove HANDLE` 会停止该作者的新任务，`cache purge --username HANDLE` 可以删除其本地分析。
 
 Windows 安装运行环境后，可用 PowerShell 运行 `./deploy/install-windows-monitor.ps1`。它注册当前用户登录时启动的计划任务并立即运行，名称为 `XIntel Monitor`。查看状态用 `Get-ScheduledTask -TaskName 'XIntel Monitor'`。Linux 使用下方的 systemd 用户服务。若后台环境找不到 Codex，可在启动服务的环境中设置 `XINTEL_CODEX_BIN` 为已登录用户的 Codex 原生可执行文件绝对路径。
 
