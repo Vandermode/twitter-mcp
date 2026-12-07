@@ -16,6 +16,10 @@ No Twitter API key needed. Free forever.
 
 </div>
 
+## X Intelligence Service
+
+This fork includes a read-only CLI and MCP server with SQLite search, polling and event delivery. [Service code and installation guide](x-intelligence/README.md)
+
 ---
 
 <a id="english"></a>

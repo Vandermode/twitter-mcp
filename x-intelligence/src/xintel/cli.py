@@ -1,0 +1,147 @@
+import argparse
+import asyncio
+import json
+import os
+import sqlite3
+import sys
+from contextlib import closing
+
+from .events import drain, sinks
+from .model import Problem, username
+from .monitor import options, poll_once
+from .provider import TwikitProvider, credentials
+from .service import read
+from .storage import Store
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="xintel", description="Read-only X intelligence service")
+    p.add_argument("--json",action="store_true", help="machine-readable output")
+    subs = p.add_subparsers(dest="action",required=True)
+    doc = subs.add_parser("doctor")
+    doc.add_argument("--live",action="store_true",help="verify the session with X")
+    subs.add_parser("user").add_argument("name")
+    tl = subs.add_parser("timeline")
+    tl.add_argument("name")
+    tl.add_argument("--limit", type=int, default=20)
+    subs.add_parser("post").add_argument("pid")
+    search = subs.add_parser("search")
+    search.add_argument("phrase",nargs="?",default="")
+    search.add_argument("--local",action="store_true")
+    search.add_argument("--username", dest="name",default="")
+    search.add_argument("--since")
+    search.add_argument("--until")
+    search.add_argument("--limit",type=int,default=20)
+    watch = subs.add_parser("watch").add_subparsers(dest="verb",required=True)
+    add = watch.add_parser("add")
+    add.add_argument("name")
+    add.add_argument("--interval",type=int,default=600)
+    add.add_argument("--include-replies",action="store_true")
+    add.add_argument("--include-reposts",action="store_true")
+    add.add_argument("--keyword",action="append",default=[])
+    watch.add_parser("remove").add_argument("name")
+    watch.add_parser("list")
+    subs.add_parser("poll").add_argument("--once",action="store_true",required=True)
+    subs.add_parser("resume")
+    subs.add_parser("daemon")
+    ev = subs.add_parser("events").add_subparsers(dest="verb",required=True)
+    ev.add_parser("list").add_argument("--limit",type=int,default=20)
+    ev.add_parser("drain")
+    cache = subs.add_parser("cache").add_subparsers(dest="verb",required=True)
+    cache.add_parser("purge").add_argument("--username",dest="name")
+    subs.add_parser("status")
+    subs.add_parser("mcp")
+    return p
+
+
+async def dispatch(a, s, api):
+    action = a.action
+    if action == "doctor":
+        try:
+            credentials()
+            credential_status = "configured"
+        except Problem as exc:
+            credential_status = exc.code
+        report = {"credentials":credential_status,"provider":"twikit-mcp 0.1.46",
+                  "fts5":True,"live_tested":False}
+        if a.live:
+            report.update(await read(s,api,"health"))
+            report["live_tested"] = True
+        return report
+    if action == "resume":
+        await read(s,api,"health")
+        with s.db:
+            s.set("paused",0)
+            s.db.execute("UPDATE watch_targets SET next_poll=0,failures=0")
+        return {"resumed":True}
+    if action == "watch":
+        if a.verb == "add":
+            return s.watch(a.name,a.interval,a.include_replies,a.include_reposts,a.keyword)
+        if a.verb == "remove":
+            with s.db:
+                removed = s.db.execute("DELETE FROM watch_targets WHERE handle=?",(username(a.name),)).rowcount
+            return {"removed":bool(removed)}
+        return s.targets()
+    if action == "cache":
+        return s.purge(a.name)
+    if action == "poll":
+        return await poll_once(s,api,sinks())
+    if action == "events" and a.verb == "drain":
+        return {"delivered":await drain(s,api)}
+    if action == "daemon":
+        while True:
+            try:
+                result = await poll_once(s,api,sinks())
+                for item in result:
+                    print(json.dumps(item),flush=True)
+            except Problem as exc:
+                if exc.code not in ("authentication_paused","rate_limited","poll_in_progress"):
+                    raise
+            try:
+                await drain(s,api)
+            except Problem as exc:
+                if exc.code != "rate_limited":
+                    raise
+            await asyncio.sleep(10)
+    if action == "search" and not a.local and (a.since or a.until or a.name):
+        raise Problem("filters_require_local_search")
+    return await read(s,api,"local" if action == "search" and a.local else action,
+                      name=getattr(a,"name",""),phrase=getattr(a,"phrase",""),pid=getattr(a,"pid",""),
+                      count=getattr(a,"limit",20),since=getattr(a,"since",None),until=getattr(a,"until",None))
+
+
+def display(data):
+    if isinstance(data,list):
+        return "\n\n".join(display(item) for item in data) or "(empty)"
+    if isinstance(data,dict):
+        return "\n".join(f"{key}: {value}" for key,value in data.items())
+    return str(data)
+
+
+def main():
+    args = parser().parse_args()
+    if os.name == "posix":
+        os.umask(0o077)
+    if args.action == "mcp":
+        from .mcp_server import server
+        server.run(transport="stdio")
+        return 0
+    try:
+        with closing(Store()) as store:
+            data = asyncio.run(dispatch(args,store,TwikitProvider()))
+        print(json.dumps(data,ensure_ascii=sys.stdout.encoding is None or not sys.stdout.encoding.lower().startswith("utf"))
+              if args.json else display(data))
+        if args.action == "poll" and any("error" in item for item in data):
+            return 2
+        return 0
+    except (Problem,OSError,sqlite3.Error) as exc:
+        code = exc.code if isinstance(exc,Problem) else "local_io_error"
+        print(json.dumps({"error":code}) if args.json else code,
+              file=sys.stdout if args.json else sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

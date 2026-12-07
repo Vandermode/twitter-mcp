@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling==1.29.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "xintel"
+version = "0.1.0"
+description = "Read-only X intelligence service"
+requires-python = ">=3.11"
+dependencies = ["twikit-mcp==0.1.46", "mcp==2.3.0", "httpx==0.29.0", "filelock>=3.20,<4"]
+
+[project.scripts]
+xintel = "xintel.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10"]

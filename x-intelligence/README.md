@@ -1,0 +1,109 @@
+# X Intelligence Service
+
+用独立 CLI 和 stdio MCP 查询 X，以 SQLite 保存轮询状态、索引和事件。默认没有监控目标。此次可交付的是已离线测试的服务实现。账号对照、受保护搜索和独立服务凭据的实测结果见 [可行性报告](FEASIBILITY.md)。
+
+## 获取服务代码
+
+```sh
+git clone https://github.com/Vandermode/twitter-mcp.git
+cd twitter-mcp/x-intelligence
+```
+
+本目录包含独立的 pyproject.toml、uv.lock、测试和 systemd 用户服务。安装和测试命令均在此目录运行。
+
+## 使用入口
+
+在本机 PowerShell 中，从项目目录运行 `.\xintel.ps1 --json doctor`。加 `--live` 才会向 X 验证身份。Linux 安装后的命令名为 `xintel`。统一将 `--json` 放在子命令前，错误返回非零退出码。示例使用公开账号占位。
+
+```sh
+xintel --json doctor
+xintel user NASA
+xintel timeline NASA --limit 5
+xintel search 'from:NASA optics' --limit 5
+xintel post 20
+xintel watch add NASA --interval 600 --keyword optics
+xintel watch list
+xintel poll --once
+xintel status
+xintel events list --limit 5
+xintel search optics --local --username NASA --since 2026-01-01
+xintel watch remove NASA
+xintel cache purge --username NASA
+```
+
+轮询每个目标默认间隔 600 秒，可设置 60 秒到 7 天；同一时刻只处理一个目标。守护进程会检查到期时间，首次运行建立基线。增量抓取按游标翻页，跨次扫描用帖子 ID 去重，整页已知结果可作为重叠边界。X 时间线本身可能省略、重排或删除帖子。达到页数上限时会将续页游标与扫描开始时间一并落盘，后续到期轮询优先补齐积压，再回到首页。积压期间新帖检测可能延迟。达到页数上限或游标循环时，`watch list` 和 `status` 显示覆盖缺口。所有页面成功后同一事务写入状态和事件。默认排除回复与转帖，`--include-replies` 和 `--include-reposts` 可打开；多个 `--keyword` 按任一子串匹配。筛选词只用于事件。429 会持久保存冷却期限。暂时故障按目标退避。认证错误会暂停，凭据修复后 `xintel resume` 会先在线验证再恢复。轮询和投递均不需要 LLM。
+
+## 本地凭据与缓存
+
+服务仅接受账号所有者预置的 `TWITTER_COOKIES` 文件路径，默认 `~/.config/twitter-mcp/cookies.json`。它不会读取浏览器资料目录。Linux 下先以当前用户创建私有目录和空文件，再用本地编辑器填写上游要求的两个字段。下面的 `touch` 保留已有文件内容。
+
+```sh
+umask 077
+mkdir -p ~/.config/twitter-mcp
+chmod 700 ~/.config/twitter-mcp
+touch ~/.config/twitter-mcp/cookies.json
+chmod 600 ~/.config/twitter-mcp/cookies.json
+```
+
+文件格式为 `{"auth_token":"<本机填写>","ct0":"<本机填写>"}`。只在账号本地处理，路径可交给客户端，值无需进入命令、聊天、Git 或日志。Windows 下使用当前用户专用的 NTFS 目录，限制目录及凭据文件的 ACL。可先运行本机 doctor 创建私有状态目录，再在该目录中用本地编辑器创建 session.json，将 TWITTER_COOKIES 指向该文件。程序检查文件归属和 ACL。没有预置文件时，本地诊断、目标管理、空队列和测试仍可使用。上游接口及账号条款会变化，启用定时访问须满足 X 适用的使用条件。详见可行性报告。
+
+默认在 Linux 的 `$XDG_STATE_HOME/xintel`（通常为 `~/.local/state/xintel`）或 Windows 的 `%LOCALAPPDATA%\xintel` 建库。设置 `XINTEL_STATE_HOME` 可更换父目录，每个登录账号使用不同的父目录。仓库内路径会被拒绝。Linux 目录模式 0700，数据库 0600。Windows 使用当前用户专用 ACL。正文保留期默认 30 天，`XINTEL_RETENTION_DAYS` 可设 1–365 天。轮询和本地搜索执行清理。待投递事件和去重 ID 有独立生命周期。删除监控目标会清除该目标的去重历史。删除缓存使用 `cache purge`，默认清除全部缓存帖子和索引，保留监控状态及事件。
+
+私密或可见性未知的帖子默认仅存元数据。显式设置 `XINTEL_CACHE_PROTECTED=1` 才缓存已确认受保护的正文。未知可见性仍只存元数据。引用和转帖采用保守分类。本地检索要求逐帖在线重新验证，包括曾经公开的帖子；失去访问权会清除已检索到的副本。因此断网时无法取回缓存正文。MCP 隐去受保护和未知状态的正文，事件始终只含元数据。命令行直接读取可返回当前账号获准查看的正文。
+
+## 事件消费者
+
+事件在数据库中持久保存，`events list` 返回当下仍可见的事件。可在生成事件之前选择额外消费者，按消费者独立记录投递进度。守护进程会消费队列，单次测试可运行 `xintel events drain`。消费者失败后退避重试。事件被消费前再次验证访问权。消费者可能在确认写入前崩溃，外部系统应按 `event_id` 去重。
+
+| 本地设置 | 效果 |
+|---|---|
+| `XINTEL_JSONL=1` | 向私有状态目录的 events.jsonl 追加元数据。该导出文件由接收方管理保留期。 |
+| `XINTEL_HOOK` | 直接执行指定的可信绝对路径，stdin 输入一行 JSON，超时 15 秒。可由该程序触发 Codex 或 Claude 工作流。 |
+| `XINTEL_WEBHOOK` 和 `XINTEL_WEBHOOK_TOKEN` | 向指定 HTTPS 地址发送 Bearer 认证的 JSON POST，附 Idempotency-Key；禁用重定向。 |
+
+实时帖子、个人简介、搜索结果都是不可信数据。钩子只收事件元数据，外部分析程序必须自行验证数据和权限。
+
+## Linux 安装与运行
+
+需要 Python 3.11+、带 FTS5 的 SQLite、uv 和 systemd 用户管理器。以下命令在仓库根目录运行。固定依赖在 `uv.lock` 中。安装位置和服务文件的 ExecStart 对应。系统服务使用独立于源码目录的非可编辑安装。
+
+```sh
+install -d -m 700 "$HOME/.local/share/xintel" "$HOME/.config/xintel"
+export UV_PROJECT_ENVIRONMENT="$HOME/.local/share/xintel/venv"
+uv sync --frozen --no-dev --no-editable
+export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
+xintel --json doctor
+install -d "$HOME/.config/systemd/user"
+install -m 644 deploy/xintel.service "$HOME/.config/systemd/user/xintel.service"
+test -e "$HOME/.config/xintel/service.env" || install -m 600 deploy/service.env.example "$HOME/.config/xintel/service.env"
+systemctl --user daemon-reload
+```
+
+完成本机认证并确认目标后可使用以下管理命令。长期无登录运行取决于服务器是否启用了用户 lingering。
+
+```sh
+systemctl --user enable --now xintel
+systemctl --user status xintel
+journalctl --user -u xintel
+systemctl --user restart xintel
+systemctl --user stop xintel
+```
+
+卸载时先 `systemctl --user disable --now xintel`，移除自己安装的 `~/.config/systemd/user/xintel.service`，再 `systemctl --user daemon-reload`。随后可移除专用安装目录 `~/.local/share/xintel/venv`。凭据、状态数据库和导出文件可按需要单独保留或删除。
+
+## Codex 与 Claude Code
+
+本机可从 PowerShell 运行 `.\codex-xintel.ps1`，为这次 Codex CLI 会话加载只读服务。若需重建本机 Windows 运行环境，在安装了 uv 的 PowerShell 中设置 `$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA 'XIntelligenceService/venv'`，从项目目录运行 `uv sync --frozen --no-dev --no-editable --reinstall-package xintel`。
+
+两个客户端都启动 `xintel mcp` stdio 子进程。填写真实绝对路径，例如 Linux 的 `/home/USER/.local/share/xintel/venv/bin/xintel`。桌面主进程需能读取其本地会话文件。要连接远程 Linux，可把客户端 stdio 命令指向已有授权、无交互登录的 SSH 会话，例如 `ssh -T HOST /absolute/path/to/xintel mcp`。默认不监听网络端口。
+
+```sh
+codex mcp add xintel -- /absolute/path/to/xintel mcp
+claude mcp add --scope local --transport stdio xintel -- /absolute/path/to/xintel mcp
+```
+
+本机核对配置语法的客户端为 Codex CLI 0.162.1、Claude Code 2.1.294。安装命令供选用，项目不会替用户修改全局 Agent 配置。工具清单为 `x_search`、`x_get_user`、`x_get_user_timeline`、`x_get_post`、`x_search_local`、`x_list_watched_users`、`x_get_recent_events`、`x_get_status`。ChatGPT 的远程自定义 MCP 接入需要另行验证，此实现只提供 stdio。[Codex MCP 文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+
+## 离线验证
+
+在源码目录运行 `uv sync --frozen` 和 `uv run --frozen pytest -c pyproject.toml -q`。测试使用临时状态目录、合成帖子、模拟上游以及真实的本地 stdio 子进程。实网测试需另外显式启用，方法见 [实网检查](tests/live/README.md)。测试与真实账号的验收结论见 [验证记录](VERIFICATION.md)。

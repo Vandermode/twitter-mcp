@@ -1,0 +1,1 @@
+Use the pinned environment and run the offline suite with `uv run --frozen pytest -q`. Live checks require explicit opt-in and a locally provisioned account. Keep the read-only tool allowlist, the redaction of protected bodies in agent outputs, and the distinction between browser evidence and independent service evidence. Store runtime data outside this repository.
