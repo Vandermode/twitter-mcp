@@ -61,6 +61,19 @@ async def collect(store, provider, target, max_pages, timestamp):
         try:
             batch = await provider.get_user_timeline(target["handle"], 20, cursor, bool(target["replies"]))
         except Problem as exc:
+            if posts and cursor and exc.code == "unavailable" and not baseline_only:
+                # Some X timeline cursors expire while the current head remains readable.
+                # Preserve the head and cross-check the notification window using author search.
+                prior = store.db.execute("""SELECT id FROM seen WHERE handle=? AND observed<?
+                    ORDER BY length(id) DESC,id DESC LIMIT 1""",(target["handle"],started)).fetchone()
+                lower = prior["id"] if prior else target["baseline"]
+                supplement = await provider.search(f"from:{target['handle']} since_id:{lower}",20)
+                for item in supplement.posts:
+                    if item.username == target["handle"]:
+                        posts[item.post_id] = item
+                if len(supplement.posts) < 20:
+                    return posts, None
+                return posts, ("", started, baseline_only)
             if progress and cursor and exc.code in ("invalid_upstream_response","unavailable"):
                 # Retry from the head with the original overlap cutoff if a continuation expired.
                 with store.db:
@@ -72,6 +85,9 @@ async def collect(store, provider, target, max_pages, timestamp):
                                      (target["handle"], post.post_id, started)).fetchone()
             overlap = overlap and bool(known)
             posts[post.post_id] = post
+        if target["baseline"] is None and len(posts) >= 2 and not cursor:
+            # The first observation establishes a forward-only watch, not a historical backfill.
+            return posts, None
         if not batch.cursor:
             return posts, None
         # Require an entire known page, including at least two IDs; one pinned item is insufficient.
@@ -115,6 +131,9 @@ async def poll_target(store, provider, target, sinks, max_pages, private_bodies,
             inserted = store.db.execute("INSERT OR IGNORE INTO events VALUES(?,?,?,?)",
                                         (eid, post.post_id, post.username, now())).rowcount
             if inserted:
+                store.db.execute("""INSERT OR IGNORE INTO analyses(post_id,mode,handle,detected,posted)
+                    SELECT e.post_id,'live',e.username,e.detected_at,? FROM events e
+                    JOIN analysis_targets a ON a.handle=e.username WHERE e.id=?""", (post.created_at,eid))
                 store.db.executemany("INSERT INTO deliveries(event,sink) VALUES(?,?)",
                                      [(eid, sink) for sink in sinks])
                 emitted += 1

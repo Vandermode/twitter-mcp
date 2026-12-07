@@ -2,15 +2,6 @@
 
 用独立 CLI 和 stdio MCP 查询 X，以 SQLite 保存轮询状态、索引和事件。默认没有监控目标。此次可交付的是已离线测试的服务实现。账号对照、受保护搜索和独立服务凭据的实测结果见 [可行性报告](FEASIBILITY.md)。
 
-## 获取服务代码
-
-```sh
-git clone https://github.com/Vandermode/twitter-mcp.git
-cd twitter-mcp/x-intelligence
-```
-
-本目录包含独立的 pyproject.toml、uv.lock、测试和 systemd 用户服务。安装和测试命令均在此目录运行。
-
 ## 使用入口
 
 在本机 PowerShell 中，从项目目录运行 `.\xintel.ps1 --json doctor`。加 `--live` 才会向 X 验证身份。Linux 安装后的命令名为 `xintel`。统一将 `--json` 放在子命令前，错误返回非零退出码。示例使用公开账号占位。
@@ -63,6 +54,27 @@ chmod 600 ~/.config/twitter-mcp/cookies.json
 
 实时帖子、个人简介、搜索结果都是不可信数据。钩子只收事件元数据，外部分析程序必须自行验证数据和权限。
 
+## 自动分析新帖和作者回复
+
+为指定作者打开 `--codex` 后，守护进程会用本机已登录的 Codex CLI 分析新事件。请使用当前登录账号有权读取且允许发送给 Codex 的内容。选择一个作者运行以下命令。
+
+```sh
+xintel watch add HANDLE --interval 60 --include-replies --codex
+xintel --json watch list
+xintel --json analysis list
+xintel --json analysis show POST_ID
+xintel --json analysis replay HANDLE POST_ID
+xintel --json analysis show POST_ID --mode replay
+```
+
+非交互调用使用 `codex exec --ephemeral`。每次调用读取标准输入，返回通过 JSON Schema 校验的结果。临时调用不会创建可从最近会话中打开的独立聊天。程序按帖子区分市场评论、条件计划、操作信号、已披露持仓和后续更新。Codex 可读取原帖附图、符合权限条件的直接父帖和讨论串首帖。服务把被监控作者的正文送入 Codex，原有 MCP 脱敏规则继续生效。外部命令的输入、输出日志和原图不会写进分析记录。模型生成的中文摘要、合约条件、盘口和时间戳保存在本机私有 SQLite 数据库，受 `XINTEL_RETENTION_DAYS` 管理。查看具体分析时会重新验证对原帖的访问权限。
+
+轮询首次成功时建立基线。从下一个新事件开始，检测批次先向 OKX 公开期权链采集买一、卖一、两侧数量及交易所时间戳，再由独立的后台任务分析正文。没有期权或 IV 信息的结果会丢弃预采集盘口。范围信号保留匹配合约；缺少行权价、期限等字段时可能保留整条链，使用 `analysis show POST_ID --all-books` 查看完整记录。数量单位为张；币本位和美元本位报价在各自的 `price_unit` 下读取。对于至多 20 个匹配合约，还保存分析完成后请求的五档深度。OKX 是行情参考源，未覆盖的期权腿记在 `unmatched_legs`。公开行情获取失败时保留错误标记。此流程不向交易所发单。
+
+`live` 表示轮询发现的帖子；`replay` 用同一分析流程处理指定旧帖，盘口时间为执行回放时。若同一回放已成功，重复调用返回已保存结果；添加 `--refresh` 可替换该回放。分析中断会保留第一份行情和待处理任务，实时任务会退避重试。用 `analysis list` 查看任务错误和重试次数。`watch remove HANDLE` 会停止该作者的新任务，`cache purge --username HANDLE` 可以删除其本地分析。
+
+Windows 安装运行环境后，可用 PowerShell 运行 `./deploy/install-windows-monitor.ps1`。它注册当前用户登录时启动的计划任务并立即运行，名称为 `XIntel Monitor`。查看状态用 `Get-ScheduledTask -TaskName 'XIntel Monitor'`。Linux 使用下方的 systemd 用户服务。若后台环境找不到 Codex，可在启动服务的环境中设置 `XINTEL_CODEX_BIN` 为已登录用户的 Codex 原生可执行文件绝对路径。
+
 ## Linux 安装与运行
 
 需要 Python 3.11+、带 FTS5 的 SQLite、uv 和 systemd 用户管理器。以下命令在仓库根目录运行。固定依赖在 `uv.lock` 中。安装位置和服务文件的 ExecStart 对应。系统服务使用独立于源码目录的非可编辑安装。
@@ -79,7 +91,7 @@ test -e "$HOME/.config/xintel/service.env" || install -m 600 deploy/service.env.
 systemctl --user daemon-reload
 ```
 
-完成本机认证并确认目标后可使用以下管理命令。长期无登录运行取决于服务器是否启用了用户 lingering。
+完成本机认证并确认目标后可使用以下管理命令。长期无登录运行取决于服务器是否启用了用户 lingering。此次工作未指定生产服务器。
 
 ```sh
 systemctl --user enable --now xintel
@@ -106,4 +118,4 @@ claude mcp add --scope local --transport stdio xintel -- /absolute/path/to/xinte
 
 ## 离线验证
 
-在源码目录运行 `uv sync --frozen` 和 `uv run --frozen pytest -c pyproject.toml -q`。测试使用临时状态目录、合成帖子、模拟上游以及真实的本地 stdio 子进程。实网测试需另外显式启用，方法见 [实网检查](tests/live/README.md)。测试与真实账号的验收结论见 [验证记录](VERIFICATION.md)。
+在源码目录运行 `uv sync --frozen` 和 `uv run --frozen pytest -q`。测试使用临时状态目录、合成帖子、模拟上游以及真实的本地 stdio 子进程。实网测试需另外显式启用，方法见 [实网检查](tests/live/README.md)。测试与真实账号的验收结论见 [验证记录](VERIFICATION.md)。

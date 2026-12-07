@@ -176,6 +176,17 @@ async def session():
 
 
 class TwikitProvider:
+    async def analysis_source(self, post_id):
+        pid = identifier(post_id)
+        async with session() as c:
+            tweet = await c.get_tweet_by_id(pid)
+            post = post_model(tweet)
+            if post.post_id != pid:
+                raise Problem("invalid_upstream_response")
+            photos = [m.media_url for m in tweet.media if m.type == "photo"
+                      and m.source_status_id in (None, pid)]
+            return post, photos, tweet._data.get("legacy",{}).get("conversation_id_str")
+
     async def health_check(self):
         async with session() as c:
             return {"authenticated": True, "user_id": identifier(await c.user_id())}

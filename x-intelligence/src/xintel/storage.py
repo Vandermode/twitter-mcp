@@ -74,6 +74,14 @@ CREATE TABLE IF NOT EXISTS deliveries (
     PRIMARY KEY(event,sink)
 );
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS analysis_targets (
+    handle TEXT PRIMARY KEY REFERENCES watch_targets(handle) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS analyses (
+    post_id TEXT NOT NULL, mode TEXT NOT NULL, handle TEXT NOT NULL, detected TEXT NOT NULL,
+    posted TEXT, snapshot BLOB, result TEXT, completed TEXT, error TEXT,
+    attempts INTEGER DEFAULT 0, due REAL DEFAULT 0, PRIMARY KEY(post_id,mode)
+);
 """
 
 
@@ -102,7 +110,7 @@ class Store:
     def targets(self):
         return [dict(row) for row in self.db.execute("SELECT * FROM watch_targets ORDER BY handle")]
 
-    def watch(self, handle, interval, replies, reposts, words):
+    def watch(self, handle, interval, replies, reposts, words, codex=False):
         handle = username(handle)
         if not 60 <= interval <= 604800 or len(words) > 20 or any(not 1 <= len(w.strip()) <= 128 for w in words):
             raise Problem("invalid_watch_settings")
@@ -111,6 +119,8 @@ class Store:
                 VALUES(?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET interval=excluded.interval,
                 replies=excluded.replies,reposts=excluded.reposts,keywords=excluded.keywords""",
                 (handle, interval, replies, reposts, json.dumps(words)))
+            if codex:
+                self.db.execute("INSERT OR IGNORE INTO analysis_targets VALUES(?)", (handle,))
         return {"watching": handle, "interval_seconds": interval}
 
     def save(self, post, private_bodies=False):
@@ -146,8 +156,10 @@ class Store:
         with self.db:
             if handle:
                 self.db.execute("DELETE FROM posts WHERE author=?", (username(handle),))
+                self.db.execute("DELETE FROM analyses WHERE handle=?", (username(handle),))
             else:
                 self.db.execute("DELETE FROM posts")
+                self.db.execute("DELETE FROM analyses")
         return {"cache_cleared": True}
 
     def prune(self, days):
@@ -156,6 +168,7 @@ class Store:
         cutoff = time.time() - days * 86400
         with self.db:
             self.db.execute("DELETE FROM posts WHERE fetched<?", (cutoff,))
+            self.db.execute("DELETE FROM analyses WHERE unixepoch(detected)<?", (cutoff,))
             self.db.execute("DELETE FROM events WHERE unixepoch(detected_at)<? AND NOT EXISTS "
                             "(SELECT 1 FROM deliveries WHERE event=events.id AND done=0)", (cutoff,))
             # Keep ID-only deduplication history until the watch is removed.
