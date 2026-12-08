@@ -5,6 +5,7 @@ import time
 
 from filelock import FileLock, Timeout
 
+from .archive import observe
 from .model import Problem, now
 from .storage import event_data
 
@@ -105,8 +106,59 @@ async def collect(store, provider, target, max_pages, timestamp):
     return posts, (cursor, started, baseline_only)
 
 
+async def collect_archive(store, provider, target, state, max_pages, timestamp):
+    handle = target["handle"]
+    progress = store.db.execute("SELECT cursor,started FROM scan_progress WHERE handle=?", (handle,)).fetchone()
+    cursor = progress["cursor"] if progress else None
+    started = progress["started"] if progress else timestamp
+    watermark = int(state["watermark"]) if state["watermark"] else None
+    posts = {}
+
+    async def fetch(key):
+        batch = await provider.author_latest(handle,20,key)
+        own = [p for p in batch.posts if p.username==handle]
+        observe(store,handle,own)
+        posts.update((p.post_id,p) for p in own)
+        return [int(p.post_id) for p in own], batch.cursor
+
+    head, next_page = await fetch(None)
+    head_id = max(head,default=watermark or 0)
+    if cursor:
+        # A live sample ahead of an unfinished sweep does not move its completion boundary.
+        sweep_head = int(state["pending_head"])
+    else:
+        sweep_head = head_id
+    used = set()
+    for page_number in range(max_pages):
+        if page_number==0 and not cursor:
+            ids, next_cursor = head, next_page
+        else:
+            try:
+                ids, next_cursor = await fetch(cursor)
+            except Problem as exc:
+                if exc.code not in ("unavailable","invalid_upstream_response"):
+                    raise
+                return posts, ("",started,False), watermark, sweep_head
+        at_boundary = watermark is None or watermark in ids or (ids and max(ids)<=watermark)
+        if at_boundary or not next_cursor:
+            completed = max(watermark or 0,sweep_head)
+            # Subsequent scans must traverse any burst between the sampled head and the old sweep.
+            again = ("",timestamp,False) if head_id>completed else None
+            return posts, again, completed, None
+        if next_cursor==cursor or next_cursor in used:
+            return posts, ("",started,False), watermark, sweep_head
+        if cursor:
+            used.add(cursor)
+        cursor = next_cursor
+    return posts, (cursor,started,False), watermark, sweep_head
+
+
 async def poll_target(store, provider, target, sinks, max_pages, private_bodies, timestamp):
-    posts, continuation = await collect(store, provider, target, max_pages, timestamp)
+    state = store.db.execute("SELECT * FROM archive_targets WHERE handle=?", (target["handle"],)).fetchone()
+    if state:
+        posts, continuation, watermark, pending = await collect_archive(store,provider,target,state,max_pages,timestamp)
+    else:
+        posts, continuation = await collect(store, provider, target, max_pages, timestamp)
     gap = continuation is not None
     first = target["baseline"] is None
     # An empty baseline still has a time boundary so an old pinned post cannot trigger an alert.
@@ -114,6 +166,10 @@ async def poll_target(store, provider, target, sinks, max_pages, private_bodies,
                 if first else int(target["baseline"]))
     emitted = 0
     with store.db:
+        if state:
+            store.db.execute("UPDATE archive_targets SET watermark=?,pending_head=? WHERE handle=?",
+                             (str(watermark) if watermark is not None else None,
+                              str(pending) if pending is not None else None,target["handle"]))
         if continuation:
             store.db.execute("INSERT OR REPLACE INTO scan_progress VALUES(?,?,?,?)",
                              (target["handle"], *continuation))

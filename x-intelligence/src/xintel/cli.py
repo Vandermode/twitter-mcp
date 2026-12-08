@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from contextlib import closing
 
 from .events import drain, sinks
@@ -45,6 +46,17 @@ def parser():
     subs.add_parser("poll").add_argument("--once",action="store_true",required=True)
     subs.add_parser("resume")
     subs.add_parser("daemon")
+    archive = subs.add_parser("archive").add_subparsers(dest="verb",required=True)
+    enable = archive.add_parser("enable",help="keep this watched author's first-seen posts and replies locally")
+    enable.add_argument("name")
+    enable.add_argument("--interval",type=int,default=30)
+    archive.add_parser("disable").add_argument("name")
+    listing = archive.add_parser("list")
+    listing.add_argument("name")
+    listing.add_argument("--query")
+    listing.add_argument("--before",help="only return post IDs earlier than this one")
+    listing.add_argument("--limit",type=int,default=20)
+    archive.add_parser("show").add_argument("pid")
     analysis = subs.add_parser("analysis").add_subparsers(dest="verb", required=True)
     replay = analysis.add_parser("replay")
     replay.add_argument("name")
@@ -95,7 +107,9 @@ async def dispatch(a, s, api):
                              (username(a.name),))
             return {"removed":bool(removed)}
         enabled = {row[0] for row in s.db.execute("SELECT handle FROM analysis_targets")}
-        return [{**dict(row),"codex":row["handle"] in enabled} for row in s.targets()]
+        archived = {row[0] for row in s.db.execute("SELECT handle FROM archive_targets")}
+        return [{**dict(row),"codex":row["handle"] in enabled,"archive":row["handle"] in archived}
+                for row in s.targets()]
     if action == "analysis":
         from . import analysis
         if a.verb == "replay":
@@ -103,20 +117,39 @@ async def dispatch(a, s, api):
         if a.verb == "show":
             return await analysis.show(s,api,a.pid,a.mode,a.all_books)
         return analysis.recent(s,a.limit)
+    if action == "archive":
+        from . import archive
+        if a.verb == "enable":
+            return archive.enable(s,a.name,a.interval)
+        if a.verb == "disable":
+            with s.db:
+                name = username(a.name)
+                removed = s.db.execute("DELETE FROM archive_targets WHERE handle=?", (name,)).rowcount
+                if removed:
+                    s.db.execute("DELETE FROM scan_progress WHERE handle=?", (name,))
+                    s.db.execute("UPDATE watch_targets SET interval=max(interval,60),next_poll=0 WHERE handle=?", (name,))
+            return {"archive_disabled":bool(removed)}
+        if a.verb == "show":
+            return archive.show(s,a.pid)
+        return archive.listing(s,a.name,a.query,a.before,a.limit)
     if action == "cache":
         return s.purge(a.name)
     if action == "poll":
         from .analysis import capture_pending
+        from .archive import save_photos
         result = await poll_once(s,api,sinks())
-        await capture_pending(s)
+        await asyncio.gather(capture_pending(s),save_photos(s))
         return result
     if action == "events" and a.verb == "drain":
         return {"delivered":await drain(s,api)}
     if action == "daemon":
         from .analysis import capture_pending, worker
+        from .archive import photo_worker
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(worker(s,api))
-            tasks.create_task(poll_loop(s,api,capture_pending))
+            tasks.create_task(photo_worker(s))
+            tasks.create_task(poll_loop(s,api))
+            tasks.create_task(delivery_loop(s,api,capture_pending))
     if action == "search" and not a.local and (a.since or a.until or a.name):
         raise Problem("filters_require_local_search")
     return await read(s,api,"local" if action == "search" and a.local else action,
@@ -124,7 +157,7 @@ async def dispatch(a, s, api):
                       count=getattr(a,"limit",20),since=getattr(a,"since",None),until=getattr(a,"until",None))
 
 
-async def poll_loop(s, api, capture_pending):
+async def poll_loop(s, api):
     while True:
         try:
             result = await poll_once(s,api,sinks())
@@ -134,13 +167,19 @@ async def poll_loop(s, api, capture_pending):
         except Problem as exc:
             if exc.code not in ("authentication_paused","rate_limited","poll_in_progress"):
                 raise
+        due = min((r["next_poll"] for r in s.targets()),default=0)
+        await asyncio.sleep(max(1,min(10,due-time.time())) if due>time.time() else 10)
+
+
+async def delivery_loop(s, api, capture_pending):
+    while True:
         await capture_pending(s)
         try:
             await drain(s,api)
         except Problem as exc:
             if exc.code != "rate_limited":
                 raise
-        await asyncio.sleep(10)
+        await asyncio.sleep(2)
 
 
 def display(data):

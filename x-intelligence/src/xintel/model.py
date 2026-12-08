@@ -53,9 +53,13 @@ class Post:
     is_quote: bool
     is_protected: bool | None
     fetched_at: str
+    thread_id: str | None = None
+    photo_urls: tuple[str, ...] = ()
 
     def output(self, agent=False):
         data = asdict(self)
+        data.pop("photo_urls")
+        data.pop("thread_id")
         if agent and self.is_protected is not False:
             data["text"] = None
         return data

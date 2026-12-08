@@ -124,9 +124,16 @@ def post_model(tweet):
     body = tweet.full_text
     if not isinstance(body, str):
         raise Problem("invalid_upstream_response")
+    photos = []
+    for group in ("extended_entities", "entities"):
+        for item in (status.get(group) or {}).get("media", []):
+            if item.get("type") == "photo" and item.get("source_status_id_str") in (None, pid):
+                url = item.get("media_url_https")
+                if isinstance(url, str) and url.startswith("https://pbs.twimg.com/media/") and url not in photos:
+                    photos.append(url)
     return Post(pid, aid, handle, body, date, f"https://x.com/{handle}/status/{pid}",
                 identifier(tweet.in_reply_to) if tweet.in_reply_to else None,
-                repost, quote, protection, now())
+                repost, quote, protection, now(), status.get("conversation_id_str"), tuple(photos[:4]))
 
 
 def page(result, *, reply_author=None):
@@ -176,6 +183,12 @@ async def session():
 
 
 class TwikitProvider:
+    async def author_latest(self, handle, count=20, cursor=None):
+        name = username(handle)
+        async with session() as c:
+            result = await c.search_tweet(f"from:{name}", "Latest", limit(count), cursor)
+            return page(result, reply_author=name)
+
     async def analysis_source(self, post_id):
         pid = identifier(post_id)
         async with session() as c:

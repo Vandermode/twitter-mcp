@@ -77,6 +77,20 @@ CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS analysis_targets (
     handle TEXT PRIMARY KEY REFERENCES watch_targets(handle) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS archive_targets (
+    handle TEXT PRIMARY KEY REFERENCES watch_targets(handle) ON DELETE CASCADE,
+    watermark TEXT, pending_head TEXT
+);
+CREATE TABLE IF NOT EXISTS archive_posts (
+    id TEXT PRIMARY KEY, handle TEXT NOT NULL, author_id TEXT NOT NULL, posted TEXT,
+    observed TEXT NOT NULL, body TEXT NOT NULL, parent TEXT, thread TEXT, quoted INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS archive_by_author ON archive_posts(handle,posted DESC,id DESC);
+CREATE TABLE IF NOT EXISTS archive_photos (
+    post_id TEXT NOT NULL REFERENCES archive_posts(id) ON DELETE CASCADE, slot INTEGER NOT NULL,
+    url TEXT NOT NULL, path TEXT, attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY(post_id,slot), UNIQUE(post_id,url)
+);
 CREATE TABLE IF NOT EXISTS analyses (
     post_id TEXT NOT NULL, mode TEXT NOT NULL, handle TEXT NOT NULL, detected TEXT NOT NULL,
     posted TEXT, snapshot BLOB, result TEXT, completed TEXT, error TEXT,
@@ -179,6 +193,7 @@ class Store:
 
     def status(self):
         return {"watched": self.db.execute("SELECT COUNT(*) FROM watch_targets").fetchone()[0],
+                "archived_posts": self.db.execute("SELECT COUNT(*) FROM archive_posts").fetchone()[0],
                 "cached_posts": self.db.execute("SELECT COUNT(*) FROM posts").fetchone()[0],
                 "pending_deliveries": self.db.execute("SELECT COUNT(*) FROM deliveries WHERE done=0").fetchone()[0],
                 "auth_paused": self.setting("paused") == "1",
