@@ -80,6 +80,9 @@ def test_live_head_during_archived_gap_preserves_events_and_photos(tmp_path,monk
     asyncio.run(archive.save_photos(s))
     path=Path(archive.show(s,"15")["photos"][0]["local_path"])
     assert path.parent==tmp_path/"archive-photos" and path.read_bytes()==b"image content"
+    assert archive.analysis_photos(s,"15",[reply.photo_urls[0],"https://pbs.twimg.com/media/new"]) == [
+        path,"https://pbs.twimg.com/media/new"]
+    assert archive.analysis_photos(s,"14",reply.photo_urls)==list(reply.photo_urls)
     asyncio.run(dispatch(parser().parse_args(["archive","disable","alice"]),s,None))
     assert archive.show(s,"15")["photos"][0]["local_path"]==str(path)
     with pytest.raises(Problem,match="not_archived"):

@@ -9,10 +9,10 @@ from contextlib import closing
 
 from .events import drain, sinks
 from .model import Problem, username
-from .monitor import options, poll_once
+from .monitor import check_rate, poll_once
 from .provider import TwikitProvider, credentials
 from .service import read
-from .storage import Store
+from .storage import Store, verification_status
 
 
 def parser():
@@ -73,6 +73,9 @@ def parser():
     cache = subs.add_parser("cache").add_subparsers(dest="verb",required=True)
     cache.add_parser("purge").add_argument("--username",dest="name")
     subs.add_parser("status")
+    verification = subs.add_parser("verification",help="read X verification alerts locally, without contacting X")
+    verification.add_argument("--after",type=int,metavar="ID",
+                              help="list up to 100 newer checks, including those already resolved")
     subs.add_parser("mcp")
     return p
 
@@ -145,7 +148,7 @@ async def dispatch(a, s, api):
     if action == "daemon":
         from .analysis import capture_pending, worker
         from .archive import photo_worker
-        async with asyncio.TaskGroup() as tasks:
+        async with api, asyncio.TaskGroup() as tasks:
             tasks.create_task(worker(s,api))
             tasks.create_task(photo_worker(s))
             tasks.create_task(poll_loop(s,api))
@@ -165,7 +168,7 @@ async def poll_loop(s, api):
                 for item in result:
                     print(json.dumps(item),flush=True)
         except Problem as exc:
-            if exc.code not in ("authentication_paused","rate_limited","poll_in_progress"):
+            if exc.code not in ("authentication_paused","verification_pending","rate_limited","poll_in_progress"):
                 raise
         due = min((r["next_poll"] for r in s.targets()),default=0)
         await asyncio.sleep(max(1,min(10,due-time.time())) if due>time.time() else 10)
@@ -177,7 +180,7 @@ async def delivery_loop(s, api, capture_pending):
         try:
             await drain(s,api)
         except Problem as exc:
-            if exc.code != "rate_limited":
+            if exc.code not in ("rate_limited","verification_pending"):
                 raise
         await asyncio.sleep(2)
 
@@ -199,8 +202,12 @@ def main():
         server.run(transport="stdio")
         return 0
     try:
-        with closing(Store()) as store:
-            data = asyncio.run(dispatch(args,store,TwikitProvider()))
+        if args.action == "verification":
+            data = verification_status(args.after)
+        else:
+            with closing(Store()) as store:
+                api = TwikitProvider(before_request=lambda: check_rate(store, recovery_poll=True))
+                data = asyncio.run(dispatch(args, store, api))
         print(json.dumps(data,ensure_ascii=sys.stdout.encoding is None or not sys.stdout.encoding.lower().startswith("utf"))
               if args.json else display(data))
         if args.action == "poll" and any("error" in item for item in data):

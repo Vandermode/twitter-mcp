@@ -68,6 +68,36 @@ def test_range_matching_and_non_signal(monkeypatch):
     assert asyncio.run(select_books({"quotes":quotes},dict(result,option_signal=False))) is None
 
 
+def test_use_returned_ancestors_without_reloading_or_leaking_other_protected_author(tmp_path,monkeypatch):
+    from xintel import provider
+    from twitter_mcp._vendor.twikit.tweet import Tweet
+    from twitter_mcp._vendor.twikit.user import User
+
+    def tweet(pid,name,text,private):
+        user={"rest_id":"7","legacy":{"screen_name":name,"protected":private}}
+        data={"rest_id":pid,"core":{"user_results":{"result":user}},
+              "legacy":{"full_text":text,"created_at":"Mon Dec 07 08:00:00 +0000 2026",
+                        "conversation_id_str":"10","in_reply_to_status_id_str":"11" if pid=="12" else None}}
+        return Tweet(None,data,User(None,user))
+
+    item=tweet("12","alice","reply",True)
+    item.reply_to=[tweet("10","alice","root text",True),tweet("11","bob","private text",True)]
+    monkeypatch.setattr(provider,"credentials",lambda: {"auth_token":"fake","ct0":"fake"})
+    fetch=AsyncMock(return_value=item)
+    monkeypatch.setattr(provider.Client,"get_tweet_by_id",fetch)
+    classify=AsyncMock(return_value={"kind":"commentary","option_signal":False,"legs":[]})
+    monkeypatch.setattr(analysis,"classify",classify)
+    store=Store(tmp_path)
+    with store.db:
+        store.db.execute("""INSERT INTO analyses(post_id,mode,handle,detected,snapshot)
+            VALUES('12','live','alice','2026-12-07',?)""",(analysis.pack({"quotes":[]}),))
+    row=store.db.execute("SELECT * FROM analyses").fetchone()
+    asyncio.run(analysis.run_job(store,provider.TwikitProvider(),row))
+    fetch.assert_awaited_once_with("12")
+    assert classify.await_args.args[2]=={"thread_root":{"author":"alice","text":"root text"}}
+    store.close()
+
+
 def test_forward_watch_with_inaccessible_old_pages(tmp_path):
     store = Store(tmp_path)
     store.watch("alice",60,True,False,[],True)

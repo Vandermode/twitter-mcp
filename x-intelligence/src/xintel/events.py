@@ -103,7 +103,8 @@ async def drain(store, provider, send=deliver):
                         delay = min(3600, 30 * 2**min(row["attempts"],7))
                         store.db.execute("UPDATE deliveries SET attempts=attempts+1,due=? WHERE event=? AND sink=?",
                                          (time.time()+delay,*key))
-                    if store.setting("paused") == "1" or float(store.setting("rate_until","0")) > time.time():
+                    if (isinstance(exc, Problem) and exc.code == "verification_required"
+                            or store.setting("paused") == "1" or float(store.setting("rate_until","0")) > time.time()):
                         break
                     continue
                 with store.db:

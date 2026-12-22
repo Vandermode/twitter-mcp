@@ -5,16 +5,21 @@ from pathlib import Path
 import sqlite3
 import time
 
-from .model import Problem, limit, query, username
+from .model import Problem, limit, now, query, username
 
 
-def private_directory():
+def state_path():
     base = os.getenv("XINTEL_STATE_HOME") or os.getenv("XDG_STATE_HOME")
     if not base:
         base = os.environ["LOCALAPPDATA"] if os.name == "nt" else Path.home() / ".local/state"
     path = Path(base).expanduser().resolve() / "xintel"
     if (path / ".git").exists() or any((p / ".git").exists() for p in path.parents):
         raise Problem("state_directory_inside_repository")
+    return path
+
+
+def private_directory():
+    path = state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         path.mkdir(mode=0o700)
@@ -74,6 +79,10 @@ CREATE TABLE IF NOT EXISTS deliveries (
     PRIMARY KEY(event,sink)
 );
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS verification_checks (
+    id INTEGER PRIMARY KEY, detected_at TEXT NOT NULL, retry_at REAL NOT NULL, resolved_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_pending_check ON verification_checks((1)) WHERE resolved_at IS NULL;
 CREATE TABLE IF NOT EXISTS analysis_targets (
     handle TEXT PRIMARY KEY REFERENCES watch_targets(handle) ON DELETE CASCADE
 );
@@ -99,6 +108,29 @@ CREATE TABLE IF NOT EXISTS analyses (
 """
 
 
+def pending_check(db):
+    row = db.execute("""SELECT id,detected_at,retry_at FROM verification_checks
+                        WHERE resolved_at IS NULL""").fetchone()
+    return dict(row) if row else None
+
+
+def verification_status(after=None):
+    # A notification reader needs neither credentials nor write access to the service directory.
+    path = state_path() / "data.sqlite3"
+    connection = sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=5)
+    try:
+        connection.row_factory = sqlite3.Row
+        if after is not None:
+            if not 0 <= after <= 2**63-1:
+                raise Problem("invalid_verification_cursor")
+            rows = connection.execute("""SELECT id,detected_at,resolved_at FROM verification_checks
+                                         WHERE id>? ORDER BY id LIMIT 100""", (after,))
+            return {"checks": [dict(row) for row in rows]}
+        return {"verification": pending_check(connection)}
+    finally:
+        connection.close()
+
+
 class Store:
     def __init__(self, directory=None):
         self.directory = directory or private_directory()
@@ -120,6 +152,16 @@ class Store:
 
     def set(self, key, value):
         self.db.execute("INSERT OR REPLACE INTO state VALUES (?,?)", (key, str(value)))
+
+    def require_verification(self, retry_at):
+        with self.db:
+            self.db.execute("""INSERT INTO verification_checks(detected_at,retry_at) VALUES(?,?)
+                ON CONFLICT DO UPDATE SET retry_at=max(retry_at,excluded.retry_at)""",(now(),retry_at))
+
+    def resolve_verification(self, check_id):
+        with self.db:
+            self.db.execute("UPDATE verification_checks SET resolved_at=? WHERE id=? AND resolved_at IS NULL",
+                            (now(),check_id))
 
     def targets(self):
         return [dict(row) for row in self.db.execute("SELECT * FROM watch_targets ORDER BY handle")]
@@ -193,6 +235,7 @@ class Store:
 
     def status(self):
         return {"watched": self.db.execute("SELECT COUNT(*) FROM watch_targets").fetchone()[0],
+                "verification": pending_check(self.db),
                 "archived_posts": self.db.execute("SELECT COUNT(*) FROM archive_posts").fetchone()[0],
                 "cached_posts": self.db.execute("SELECT COUNT(*) FROM posts").fetchone()[0],
                 "pending_deliveries": self.db.execute("SELECT COUNT(*) FROM deliveries WHERE done=0").fetchone()[0],

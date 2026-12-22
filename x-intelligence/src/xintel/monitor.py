@@ -7,7 +7,10 @@ from filelock import FileLock, Timeout
 
 from .archive import observe
 from .model import Problem, now
-from .storage import event_data
+from .storage import pending_check
+
+
+VERIFICATION_RETRY_SECONDS = 300
 
 
 def options():
@@ -21,13 +24,22 @@ def options():
     return pages, days, os.getenv("XINTEL_CACHE_PROTECTED") == "1"
 
 
-def check_rate(store):
+def check_rate(store, *, recovery_poll=False):
     wait = float(store.setting("rate_until", "0")) - time.time()
     if wait > 0:
         raise Problem("rate_limited", max(1, int(wait + 1)))
+    check = pending_check(store.db)
+    if check:
+        wait = check["retry_at"] - time.time()
+        if not recovery_poll or wait > 0:
+            raise Problem("verification_pending", max(1, int(wait + 1)))
+    return check
 
 
 def note_failure(store, error):
+    if error.code == "verification_required":
+        store.require_verification(time.time() + VERIFICATION_RETRY_SECONDS)
+        return
     if error.code == "rate_limited":
         with store.db:
             until = max(float(store.setting("rate_until", "0")), time.time() + max(60, error.retry_after))
@@ -207,7 +219,7 @@ async def poll_once(store, provider, sinks=(), *, max_pages=None):
             store.prune(days)
             if store.setting("paused") == "1":
                 raise Problem("authentication_paused")
-            check_rate(store)
+            check = check_rate(store, recovery_poll=True)
             summary = []
             for target in store.targets():
                 stamp = time.time()
@@ -215,16 +227,21 @@ async def poll_once(store, provider, sinks=(), *, max_pages=None):
                     continue
                 try:
                     result = await poll_target(store, provider, target, sinks, max_pages or pages, private_bodies, stamp)
+                    if check:
+                        store.resolve_verification(check["id"])
+                        check = None
                 except Problem as exc:
                     note_failure(store, exc)
                     failures = target["failures"] + 1
                     delay = max(exc.retry_after, min(86400, max(60, target["interval"]) * 2**min(failures-1, 8)))
+                    if exc.code == "verification_required":
+                        delay = VERIFICATION_RETRY_SECONDS
                     with store.db:
                         store.db.execute("UPDATE watch_targets SET next_poll=?,failures=?,problem=? WHERE handle=?",
                                          (stamp+delay, failures, exc.code, target["handle"]))
                     result = {"username":target["handle"], "error":exc.code, "retry_after":delay}
                 summary.append(result)
-                if store.setting("paused") == "1" or float(store.setting("rate_until", "0")) > stamp:
+                if pending_check(store.db) or store.setting("paused") == "1" or float(store.setting("rate_until", "0")) > stamp:
                     break
             return summary
     except Timeout:

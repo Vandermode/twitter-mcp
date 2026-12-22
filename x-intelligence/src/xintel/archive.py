@@ -67,6 +67,22 @@ def show(store, pid):
                        "attempts":p["attempts"]} for p in photos]}
 
 
+def analysis_photos(store, post_id, urls):
+    """Reuse a saved image only when the current, authorized detail still names that exact URL."""
+    if not urls:
+        return urls
+    rows = store.db.execute("SELECT url,path FROM archive_photos WHERE post_id=? AND path IS NOT NULL",
+                            (post_id,))
+    available = {}
+    directory = store.directory / "archive-photos"
+    for row in rows:
+        path = store.directory / row["path"]
+        if (path.parent == directory and not directory.is_symlink() and not path.is_symlink()
+                and path.suffix in {".jpg", ".png", ".webp"} and path.is_file()):
+            available[row["url"]] = path
+    return [available.get(url, url) for url in urls]
+
+
 async def save_photos(store):
     from .signal_codex import load_photos
     try:

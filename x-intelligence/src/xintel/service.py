@@ -12,11 +12,14 @@ async def read(store, provider, action, *, name="", phrase="", pid="", count=20,
         return store.status()
     if action == "watches":
         return store.targets()
-    check_rate(store)
+    check = check_rate(store, recovery_poll=action == "health")
     try:
         async with asyncio.timeout(45):
             if action == "health":
-                return await provider.health_check()
+                result = await provider.health_check()
+                if check and result.get("authenticated"):
+                    store.resolve_verification(check["id"])
+                return result
             if action == "user":
                 return await provider.get_user(username(name))
             if action == "post":

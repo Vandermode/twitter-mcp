@@ -6,10 +6,12 @@ import time
 import httpx
 from filelock import FileLock, Timeout
 
+from .archive import analysis_photos
 from .model import Problem, identifier, limit, username
 from .monitor import check_rate, note_failure
 from .option_market import capture, pack, select_books, stamp, unpack
 from .signal_codex import classify
+from .storage import pending_check
 from .strategy_market import strategy_books
 
 
@@ -40,7 +42,8 @@ async def run_job(store, provider, row):
                 check_rate(store)
                 if store.setting("paused") == "1":
                     raise Problem("authentication_paused")
-                post, photos, thread_id = await provider.analysis_source(row["post_id"])
+                ancestors = {}
+                post, photos, thread_id = await provider.analysis_source(row["post_id"], ancestors=ancestors)
                 if post.username != row["handle"] or post.post_id != row["post_id"] or post.is_repost:
                     raise Problem("source_mismatch")
                 context = {}
@@ -51,12 +54,13 @@ async def run_job(store, provider, row):
                             continue
                         seen.add(related_id)
                         try:
-                            p = await provider.get_post(related_id)
+                            p = ancestors.get(related_id) or await provider.get_post(related_id)
                             if p.username == post.username or p.is_protected is False:
                                 context[role] = {"author":p.username,"text":p.text}
                         except Problem as exc:
                             if exc.code != "unavailable":
                                 raise
+                photos = analysis_photos(store, post.post_id, photos)
                 result = await classify(store.directory, post, context or None, photos)
                 snapshot = await select_books(unpack(row["snapshot"]), result)
                 books = await strategy_books(result.get("strategies", []), row["mode"])
@@ -89,7 +93,7 @@ async def worker(store, provider):
     while True:
         row = store.db.execute("""SELECT * FROM analyses WHERE mode='live' AND completed IS NULL
             AND snapshot IS NOT NULL AND due<=? ORDER BY detected,rowid LIMIT 1""",(time.time(),)).fetchone()
-        if row:
+        if row and not pending_check(store.db):
             try:
                 await run_job(store,provider,row)
             except Problem:

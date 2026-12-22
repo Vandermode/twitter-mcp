@@ -115,6 +115,11 @@ async def load_photos(urls, directory):
     paths = []
     async with httpx.AsyncClient(timeout=10, trust_env=False, follow_redirects=False) as client:
         for i, url in enumerate(urls[:4]):
+            if isinstance(url, Path):
+                local = directory / f"photo-{i}{url.suffix}"
+                shutil.copyfile(url, local)
+                paths.append(local)
+                continue
             parts = urlsplit(url or "")
             if parts.scheme != "https" or parts.netloc != "pbs.twimg.com" or not parts.path.startswith("/media/"):
                 continue
