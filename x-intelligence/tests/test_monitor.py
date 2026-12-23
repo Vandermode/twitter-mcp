@@ -26,6 +26,48 @@ def due(s):
         s.db.execute("UPDATE watch_targets SET next_poll=0")
 
 
+def test_jitter_bounds_and_existing_fixed_watch(tmp_path):
+    from xintel.archive import enable
+    s = Store(tmp_path)
+    s.watch("alice", 120, True, False, [])
+    # Reopen a pre-jitter database without losing the old watch.
+    s.db.execute("DROP TABLE watch_jitter")
+    s.close()
+    s = Store(tmp_path)
+    assert s.targets()[0]["jitter"] == 0
+    for interval, jitter in [(120, -1), (60, 1), (604800, 1)]:
+        with pytest.raises(Problem, match="invalid_watch_settings"):
+            s.watch("alice", interval, True, False, [], jitter=jitter)
+    for interval, jitter in [(120, -1), (30, 1), (604800, 1)]:
+        with pytest.raises(Problem, match="invalid_watch_settings"):
+            enable(s, "alice", interval, jitter)
+    s.watch("bob", 120, False, False, [], jitter=30)
+    asyncio.run(poll_once(s, Timeline({None: Page([], None)})))
+    alice, bob = s.targets()
+    assert alice["next_poll"] - alice["last_ok"] == 120
+    assert bob["jitter"] == 30
+    assert 90 <= bob["next_poll"] - bob["last_ok"] <= 150
+    s.close()
+
+
+@pytest.mark.parametrize("code,delay", [
+    ("verification_required", 300), ("rate_limited", 900), ("timeout", 120)
+])
+def test_jitter_never_changes_failure_waits(tmp_path, monkeypatch, code, delay):
+    s = Store(tmp_path)
+    s.watch("alice", 120, True, False, [], jitter=30)
+    monkeypatch.setattr("xintel.monitor.random.randint", lambda *_: pytest.fail("unexpected draw"))
+    feed = Timeline({None: Problem(code, 900 if code == "rate_limited" else 0)})
+    assert asyncio.run(poll_once(s, feed))[0]["retry_after"] == delay
+    if code == "timeout":
+        assert asyncio.run(poll_once(s, feed)) == []
+    else:
+        with pytest.raises(Problem, match="verification_pending|rate_limited"):
+            asyncio.run(poll_once(s, feed))
+    assert feed.calls == [None]
+    s.close()
+
+
 def test_poll_pagination_reopen_dedup_and_filters(tmp_path):
     s = Store(tmp_path)
     s.watch("Alice",600,False,False,["photon"])

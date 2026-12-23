@@ -18,6 +18,39 @@ class Latest(Timeline):
         return await super().get_user_timeline(name,count,cursor)
 
 
+def test_archive_jitter_draws_once_per_success_and_preserves_deadline(tmp_path, monkeypatch):
+    s = Store(tmp_path)
+    s.watch("alice", 60, True, False, [], codex=True)
+    archive.enable(s, "alice", 30)
+    feed = Latest({None: Page([post(10)], None)})
+    asyncio.run(poll_once(s, feed))
+    before = s.targets()[0]
+    args = parser().parse_args(["archive", "enable", "alice", "--interval", "120", "--jitter", "30"])
+    assert asyncio.run(dispatch(args, s, None))["jitter_seconds"] == 30
+    assert s.targets()[0]["next_poll"] == before["next_poll"]
+
+    offsets = iter([-30, 30])
+    def draw(low, high):
+        assert (low, high) == (-30, 30)
+        return next(offsets)
+    monkeypatch.setattr("xintel.monitor.random.randint", draw)
+    for seconds in (90, 150):
+        due(s)
+        feed.batches[None] = Page([replace(post(11), reply_to_id="10"), post(10)], None)
+        asyncio.run(poll_once(s, feed))
+        target = s.targets()[0]
+        assert target["next_poll"] - target["last_ok"] == seconds
+        s.close()
+        s = Store(tmp_path)
+        assert s.targets()[0] == target
+        assert asyncio.run(poll_once(s, feed)) == []
+    assert archive.show(s, "11")["parent"] == "10"
+    assert s.db.execute("SELECT count(*) FROM analyses WHERE post_id='11'").fetchone()[0] == 1
+    asyncio.run(dispatch(parser().parse_args(["archive", "disable", "alice"]), s, None))
+    assert s.targets()[0]["jitter"] == 0
+    s.close()
+
+
 def test_first_observation_survives_failed_page_deletion_and_restart(tmp_path):
     s = Store(tmp_path)
     s.watch("alice",60,True,False,[],codex=True)

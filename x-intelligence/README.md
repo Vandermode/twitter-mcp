@@ -59,7 +59,7 @@ chmod 600 ~/.config/twitter-mcp/cookies.json
 对已监控的作者，可以保留当前账号实际读到的原帖、引用帖和回复。先用 `watch add` 添加作者，再执行：
 
 ```sh
-xintel archive enable HANDLE --interval 30
+xintel archive enable HANDLE --interval 120 --jitter 30
 xintel archive list HANDLE
 xintel archive list HANDLE --query "卖put"
 xintel archive list HANDLE --before POST_ID
@@ -70,7 +70,11 @@ xintel archive show POST_ID
 
 留档按帖子 ID 去重，重复观察保留首次正文。列表与正文查看都能离线使用。留档持续保留，普通缓存到期、在线原帖消失、`cache purge` 或停止监控均不清除留档。`archive disable HANDLE` 可停止继续归档。留档只提供本机命令行读取。独立的在线搜索、MCP、分析与外发通知仍按各自原有可见性规则运行。
 
-30 秒是健康运行时的轮询间隔。X 搜索的收录延迟、删帖时间、限流、断网和电脑休眠都会影响能看到的范围。时间线缺少某个 ID 不能证明作者已经删除；从未被服务读到的内容无法借此恢复。
+上例以 120 秒为基准，每轮成功后在 90 到 150 秒之间等概率选取下一轮的间隔（整数秒），从本轮开始时计时。下一次计划时间会写入本地数据库，重启后沿用。已有归档再次执行此命令会保留采集进度、回复和分析设置。可用 `xintel --json watch list` 查看各账号的 `interval`、`jitter` 和 `next_poll`。
+
+`watch add` 和 `archive enable` 都接受 `--jitter`，省略或设为 0 使用固定间隔。整个范围须落在 60 秒至 7 天之间，启用归档时最短允许 30 秒。关闭归档时恢复固定间隔。验证复查、限流等待和故障退避单独计时，不加随机偏移。
+
+X 搜索的收录延迟、删帖时间、限流、断网和电脑休眠都会影响能看到的范围。时间线缺少某个 ID 不能证明作者已经删除。从未被服务读到的内容无法借此恢复。
 
 事件在数据库中持久保存，`events list` 返回当下仍可见的事件。可在生成事件之前选择额外消费者，按消费者独立记录投递进度。守护进程会消费队列，单次测试可运行 `xintel events drain`。消费者失败后退避重试。事件被消费前再次验证访问权。消费者可能在确认写入前崩溃，外部系统应按 `event_id` 去重。
 

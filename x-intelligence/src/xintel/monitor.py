@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import random
 import time
 
 from filelock import FileLock, Timeout
@@ -205,9 +206,13 @@ async def poll_target(store, provider, target, sinks, max_pages, private_bodies,
                 store.db.executemany("INSERT INTO deliveries(event,sink) VALUES(?,?)",
                                      [(eid, sink) for sink in sinks])
                 emitted += 1
+        # Draw once per successful poll. Restarts and wakeups reuse the persisted deadline.
+        delay = target["interval"]
+        if target["jitter"]:
+            delay += random.randint(-target["jitter"], target["jitter"])
         store.db.execute("""UPDATE watch_targets SET baseline=?,next_poll=?,last_ok=?,failures=0,
             problem=NULL,gap=? WHERE handle=?""",
-            (str(baseline), timestamp + target["interval"], timestamp, gap, target["handle"]))
+            (str(baseline), timestamp + delay, timestamp, gap, target["handle"]))
     return {"username": target["handle"], "baseline": first, "new_events": emitted, "coverage_gap": gap}
 
 

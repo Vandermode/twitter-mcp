@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS watch_targets (
     keywords TEXT NOT NULL, baseline TEXT, next_poll REAL DEFAULT 0, failures INTEGER DEFAULT 0,
     last_ok REAL, problem TEXT, gap INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS watch_jitter (
+    handle TEXT PRIMARY KEY REFERENCES watch_targets(handle) ON DELETE CASCADE,
+    seconds INTEGER NOT NULL CHECK(seconds > 0)
+);
 CREATE TABLE IF NOT EXISTS posts (
     id TEXT PRIMARY KEY, author TEXT NOT NULL, created TEXT, body TEXT, protected INTEGER, fetched REAL
 );
@@ -164,20 +168,31 @@ class Store:
                             (now(),check_id))
 
     def targets(self):
-        return [dict(row) for row in self.db.execute("SELECT * FROM watch_targets ORDER BY handle")]
+        return [dict(row) for row in self.db.execute("""
+            SELECT w.*, coalesce(j.seconds,0) AS jitter FROM watch_targets w
+            LEFT JOIN watch_jitter j USING(handle) ORDER BY w.handle""")]
 
-    def watch(self, handle, interval, replies, reposts, words, codex=False):
+    def set_jitter(self, handle, jitter):
+        # Part of the same transaction as the interval change.
+        if jitter:
+            self.db.execute("INSERT OR REPLACE INTO watch_jitter VALUES(?,?)", (handle, jitter))
+        else:
+            self.db.execute("DELETE FROM watch_jitter WHERE handle=?", (handle,))
+
+    def watch(self, handle, interval, replies, reposts, words, codex=False, jitter=0):
         handle = username(handle)
-        if not 60 <= interval <= 604800 or len(words) > 20 or any(not 1 <= len(w.strip()) <= 128 for w in words):
+        if (not 0 <= jitter <= min(interval - 60, 604800 - interval)
+                or len(words) > 20 or any(not 1 <= len(w.strip()) <= 128 for w in words)):
             raise Problem("invalid_watch_settings")
         with self.db:
             self.db.execute("""INSERT INTO watch_targets(handle,interval,replies,reposts,keywords)
                 VALUES(?,?,?,?,?) ON CONFLICT(handle) DO UPDATE SET interval=excluded.interval,
                 replies=excluded.replies,reposts=excluded.reposts,keywords=excluded.keywords""",
                 (handle, interval, replies, reposts, json.dumps(words)))
+            self.set_jitter(handle, jitter)
             if codex:
                 self.db.execute("INSERT OR IGNORE INTO analysis_targets VALUES(?)", (handle,))
-        return {"watching": handle, "interval_seconds": interval}
+        return {"watching": handle, "interval_seconds": interval, "jitter_seconds": jitter}
 
     def save(self, post, private_bodies=False):
         body = post.text if post.is_protected is False or (private_bodies and post.is_protected is True) else None

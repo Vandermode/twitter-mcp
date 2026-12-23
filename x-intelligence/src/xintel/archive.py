@@ -11,9 +11,9 @@ import httpx
 from .model import Problem, identifier, limit, query, username
 
 
-def enable(store, handle, interval):
+def enable(store, handle, interval, jitter=0):
     handle = username(handle)
-    if not 30 <= interval <= 604800:
+    if not 0 <= jitter <= min(interval - 30, 604800 - interval):
         raise Problem("invalid_watch_settings")
     with store.db:
         if not store.db.execute("SELECT 1 FROM watch_targets WHERE handle=?", (handle,)).fetchone():
@@ -22,11 +22,12 @@ def enable(store, handle, interval):
             SELECT handle,coalesce((SELECT id FROM seen WHERE handle=? ORDER BY length(id) DESC,id DESC LIMIT 1),
                      baseline) FROM watch_targets WHERE handle=?""",(handle,handle)).rowcount
         store.db.execute("UPDATE watch_targets SET interval=? WHERE handle=?", (interval,handle))
+        store.set_jitter(handle, jitter)
         if added:
             # A saved profile-timeline cursor cannot be used with author search.
             store.db.execute("DELETE FROM scan_progress WHERE handle=?", (handle,))
             store.db.execute("UPDATE watch_targets SET next_poll=0,failures=0,problem=NULL WHERE handle=?", (handle,))
-    return {"archive_enabled":handle,"interval_seconds":interval}
+    return {"archive_enabled":handle,"interval_seconds":interval,"jitter_seconds":jitter}
 
 
 def observe(store, handle, posts):

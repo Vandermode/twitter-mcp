@@ -50,6 +50,9 @@ def parser():
     enable = archive.add_parser("enable",help="keep this watched author's first-seen posts and replies locally")
     enable.add_argument("name")
     enable.add_argument("--interval",type=int,default=30)
+    for command in (add, enable):
+        command.add_argument("--jitter", type=int, default=0, metavar="SECONDS",
+                             help="vary each successful poll interval by up to +/- SECONDS (default 0)")
     archive.add_parser("disable").add_argument("name")
     listing = archive.add_parser("list")
     listing.add_argument("name")
@@ -102,7 +105,7 @@ async def dispatch(a, s, api):
         return {"resumed":True}
     if action == "watch":
         if a.verb == "add":
-            return s.watch(a.name,a.interval,a.include_replies,a.include_reposts,a.keyword,a.codex)
+            return s.watch(a.name,a.interval,a.include_replies,a.include_reposts,a.keyword,a.codex,a.jitter)
         if a.verb == "remove":
             with s.db:
                 removed = s.db.execute("DELETE FROM watch_targets WHERE handle=?",(username(a.name),)).rowcount
@@ -123,13 +126,14 @@ async def dispatch(a, s, api):
     if action == "archive":
         from . import archive
         if a.verb == "enable":
-            return archive.enable(s,a.name,a.interval)
+            return archive.enable(s,a.name,a.interval,a.jitter)
         if a.verb == "disable":
             with s.db:
                 name = username(a.name)
                 removed = s.db.execute("DELETE FROM archive_targets WHERE handle=?", (name,)).rowcount
                 if removed:
                     s.db.execute("DELETE FROM scan_progress WHERE handle=?", (name,))
+                    s.set_jitter(name, 0)
                     s.db.execute("UPDATE watch_targets SET interval=max(interval,60),next_poll=0 WHERE handle=?", (name,))
             return {"archive_disabled":bool(removed)}
         if a.verb == "show":
